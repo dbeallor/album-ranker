@@ -103,7 +103,7 @@ export function placementSlot(input: {
  * (a recent one inside the window still beats any outside it);
  * otherwise, or when no established album is left to try, its opponent is the closest-rated unplayed, unavoided one
  * (lower id on a tie). When no unplayed pair exists, falls back to the closest-rated opponent, played or not.
- * `matchups` are the ones the replay used. Returns undefined when there are fewer than two albums.
+ * Ids in `albums` must be unique. `matchups` are the ones the replay used. Returns undefined when there are fewer than two albums.
  */
 export function pickMatchup(input: {
   albums: PickAlbum[];
