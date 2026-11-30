@@ -50,7 +50,8 @@ const MAX_GROWTH = 8;
 /**
  * The smallest whole `extra` with `confidenceAt(extra) >= TARGET_CONFIDENCE`, given `start = confidenceAt(0)` below the
  * target. `confidenceAt` never decreases, so the answer is exact; interpolation only chooses where to look, to cut the
- * number of O(n²) evaluations from about 28 to about 10. Keeps `confidenceAt(low) < target <= confidenceAt(high)`.
+ * number of O(n²) evaluations from about 29 to about 10. `confidenceAt(low) < target <= confidenceAt(high)` holds
+ * throughout, until the `MAX_BRACKET_STEPS` cap ends the first loop early; finite inputs never reach that cap.
  */
 function smallestExtraReaching(confidenceAt: (extra: number) => number, start: number, albumCount: number): number {
   // Look for a `high` that reaches the target: each step follows the line through the last two points, which falls
