@@ -49,7 +49,7 @@ if (readyPortSetting !== undefined && readyPortSetting !== "") {
     appPort: Number.parseInt(process.env.PORT ?? "", 10) || 3000,
     readyPort,
     originSecret: config.originSecret,
-    timeoutMs: Math.max(0, INIT_BUDGET_MS - process.uptime() * 1000),
+    timeoutMs: Math.max(0, Math.round(INIT_BUDGET_MS - process.uptime() * 1000)),
     log: console.log,
   });
 }
