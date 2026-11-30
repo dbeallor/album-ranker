@@ -1,6 +1,7 @@
 # Faster page loads on staging
 
-**Status:** Proposed
+**Status:** Shipped
+**Shipped:** in PR #91, as specified
 **Date:** 2026-11-29
 **Ticket:** [ALBUM-90](https://github.com/dbeallor/album-ranker/issues/90)
 
