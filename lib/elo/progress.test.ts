@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { computeProgress, formatPercent, PRIOR_SPREAD, TARGET_CONFIDENCE } from "./progress";
+import type { ReplayMatchup } from "./replay";
+import { computeProgress, formatPercent, PRIOR_SPREAD, TARGET_CONFIDENCE, type RankingProgress } from "./progress";
 
 const Q = Math.log(10) / 400;
 
@@ -130,6 +131,126 @@ describe("computeProgress", () => {
       },
     ],
   ])("%s", (_name, check) => check());
+});
+
+/** `computeProgress` as it was before the interpolated search (doubling, then bisection): a test-only copy to compare against. */
+const OLD_Q = Math.log(10) / 400;
+const OLD_Q2 = OLD_Q * OLD_Q;
+const OLD_PRIOR_PRECISION = 1 / PRIOR_SPREAD ** 2;
+const OLD_MAX_DOUBLINGS = 60;
+
+/** The mean over all pairs of the chance the pair's current order matches the true order. */
+function oldMeanPairChance(precision: Float64Array, extraPerAlbum: number): number {
+  const n = precision.length;
+  const inverse = new Float64Array(n);
+  for (let i = 0; i < n; i++) inverse[i] = 1 / (precision[i] + extraPerAlbum);
+
+  const priorTotal = 2 * PRIOR_SPREAD ** 2;
+  let sum = 0;
+  for (let i = 0; i < n - 1; i++) {
+    const vi = inverse[i];
+    for (let j = i + 1; j < n; j++) {
+      const s2 = vi + inverse[j];
+      const tau2 = priorTotal - s2;
+      sum += tau2 > 0 ? 0.5 + Math.atan(Math.sqrt(tau2 / s2)) / Math.PI : 0.5;
+    }
+  }
+  return sum / ((n * (n - 1)) / 2);
+}
+
+function oldComputeProgress(
+  ratings: Map<number, number>,
+  used: Pick<ReplayMatchup, "albumAId" | "albumBId">[],
+): RankingProgress | null {
+  const albumCount = ratings.size;
+  if (albumCount < 2) return null;
+
+  const index = new Map<number, number>();
+  for (const id of ratings.keys()) index.set(id, index.size);
+  const precision = new Float64Array(albumCount).fill(OLD_PRIOR_PRECISION);
+
+  let played = 0;
+  for (const { albumAId, albumBId } of used) {
+    const a = index.get(albumAId);
+    const b = index.get(albumBId);
+    if (a === undefined || b === undefined) continue;
+    const p = 1 / (1 + 10 ** ((ratings.get(albumBId)! - ratings.get(albumAId)!) / 400));
+    const information = OLD_Q2 * p * (1 - p);
+    precision[a] += information;
+    precision[b] += information;
+    played++;
+  }
+
+  // Each extra matchup adds q² / 4 to two albums, spread evenly: 2 · extra / n matchups' worth each.
+  const confidenceAt = (extra: number) => oldMeanPairChance(precision, ((2 * extra) / albumCount) * (OLD_Q2 / 4));
+
+  const confidence = confidenceAt(0);
+  let remaining = 0;
+  if (confidence < TARGET_CONFIDENCE) {
+    let low = 0;
+    let high = 1;
+    for (let step = 0; step < OLD_MAX_DOUBLINGS && confidenceAt(high) < TARGET_CONFIDENCE; step++) {
+      low = high;
+      high *= 2;
+    }
+    // `low` falls short of the target and `high` reaches it, so the answer is in (low, high].
+    while (high - low > 1) {
+      const middle = Math.floor((low + high) / 2);
+      if (confidenceAt(middle) >= TARGET_CONFIDENCE) high = middle;
+      else low = middle;
+    }
+    remaining = high;
+  }
+
+  const goal = played + remaining;
+  return {
+    albumCount,
+    played,
+    confidence,
+    target: TARGET_CONFIDENCE,
+    remaining,
+    goal,
+    percent: goal === 0 ? 0 : (100 * played) / goal,
+  };
+}
+
+/** Small seeded generator (mulberry32), so no test touches Math.random. */
+function seeded(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+describe("computeProgress against the search it replaced", () => {
+  // Matchups per album, as [min, max]; "at the target" is above what 10 albums or 60 albums need.
+  it.each([
+    { name: "no matchups", albums: [2, 80], perAlbum: [0, 0] },
+    { name: "few albums, few matchups", albums: [2, 6], perAlbum: [0, 6] },
+    { name: "many albums, some matchups", albums: [60, 300], perAlbum: [0, 10] },
+    { name: "nearly at the target", albums: [5, 80], perAlbum: [9, 16] },
+    { name: "at or past the target", albums: [5, 80], perAlbum: [15, 40] },
+  ])("gives the same numbers: $name", ({ albums: [minAlbums, maxAlbums], perAlbum: [minPer, maxPer] }) => {
+    const remainings = new Set<number>();
+    for (let seed = 1; seed <= 60; seed++) {
+      const random = seeded(seed);
+      const between = (lo: number, hi: number) => lo + Math.floor(random() * (hi - lo + 1));
+      const count = between(minAlbums, maxAlbums);
+      const firstId = between(1, 50);
+      const ratings = new Map(Array.from({ length: count }, (_, i) => [firstId + i, 1100 + Math.floor(random() * 800)]));
+      const matchups: Pick<ReplayMatchup, "albumAId" | "albumBId">[] = Array.from({ length: Math.round((count * between(minPer, maxPer)) / 2) }, () => ({
+        albumAId: firstId + between(0, count - 1),
+        albumBId: firstId + between(0, count),
+      }));
+      const expected: RankingProgress | null = oldComputeProgress(ratings, matchups);
+      expect(computeProgress(ratings, matchups), `seed ${seed}`).toEqual(expected);
+      remainings.add(expected!.remaining);
+    }
+    expect(remainings.size).toBeGreaterThan(1);
+  });
 });
 
 describe("formatPercent", () => {
