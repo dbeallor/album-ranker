@@ -311,8 +311,11 @@ resource "aws_lambda_function" "app" {
       # Lambda Web Adapter: run.sh starts the Next.js server, the adapter forwards requests to it.
       AWS_LAMBDA_EXEC_WRAPPER = "/opt/bootstrap"
       AWS_LWA_PORT            = tostring(local.port)
-      # A TCP check: an HTTP one would be a request through the S3 sync wrapper before the first real request.
+      # A TCP check, on a second loopback port that lambda/server.ts opens only after it has sent itself one GET /login
+      # (Next.js started, the database loaded from S3), so the adapter waits for the warm-up and the first visitor does not.
+      # An HTTP check would be a request through the S3 sync wrapper from the adapter instead.
       AWS_LWA_READINESS_CHECK_PROTOCOL = "tcp"
+      AWS_LWA_READINESS_CHECK_PORT     = "8081"
       PORT                             = tostring(local.port)
       HOSTNAME                         = "127.0.0.1"
 
