@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { getConfig } from "../lib/config.ts";
 import { createAwsObjectStore } from "../lib/db/s3-store.ts";
 import { createS3Sync, serveWithSync, shareSync } from "../lib/db/s3-sync.ts";
+import { startWithWarmUp } from "./warm-up.ts";
 
 const config = getConfig();
 
@@ -32,3 +33,20 @@ if (config.databaseS3) {
 
 // A variable, so the type checker doesn't look for server.js, which exists only in the standalone build.
 await import(new URL("../server.js", import.meta.url).href);
+
+// With a readiness port set (the Lambda Web Adapter reads AWS_LWA_READINESS_CHECK_PORT), warm the app first and open
+// that port only after: the first visitor then meets a server that has started and loaded the database.
+const readyPortSetting = process.env.AWS_LWA_READINESS_CHECK_PORT;
+if (readyPortSetting !== undefined && readyPortSetting !== "") {
+  const readyPort = Number(readyPortSetting);
+  if (!Number.isInteger(readyPort) || readyPort < 1 || readyPort > 65535) {
+    throw new Error(`AWS_LWA_READINESS_CHECK_PORT is "${readyPortSetting}". Set it to a port number, or unset it.`);
+  }
+  await startWithWarmUp({
+    appPort: Number.parseInt(process.env.PORT ?? "", 10) || 3000,
+    readyPort,
+    originSecret: config.originSecret,
+    timeoutMs: 8000,
+    log: console.log,
+  });
+}
