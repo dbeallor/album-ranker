@@ -61,7 +61,7 @@ Today it asks every album for its unplayed opponents, which builds and looks up 
 
 ### 2. `computeProgress` evaluates the confidence fewer times (`lib/elo/progress.ts`)
 
-The O(n²) confidence sum runs about 20 times (doubling, then bisection). Keep it exact and find the same smallest whole number of extra matchups in fewer evaluations: a first guess from a coarse estimate, then the exact check at the guess and just beside it, widening when the guess is off. The displayed numbers do not change.
+The O(n²) confidence sum runs about 20 times (doubling, then bisection). Keep it exact and find the same smallest whole number of extra matchups in fewer evaluations: the search follows the line through the last two points to choose where to look (growing the bracket by at most 8 times per step), then interpolates inside the bracket and bisects whenever a step fails to halve it, so the answer is the exact smallest number. The displayed numbers do not change.
 
 ### 3. The function warms itself before it reports ready (`lambda/server.ts`, `infra/modules/app/main.tf`)
 
