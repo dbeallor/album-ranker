@@ -34,6 +34,9 @@ if (config.databaseS3) {
 // A variable, so the type checker doesn't look for server.js, which exists only in the standalone build.
 await import(new URL("../server.js", import.meta.url).href);
 
+// Lambda ends the init phase after 10 s; the warm-up gives up 7 s after the process started, leaving time to open the port.
+const INIT_BUDGET_MS = 7000;
+
 // With a readiness port set (the Lambda Web Adapter reads AWS_LWA_READINESS_CHECK_PORT), warm the app first and open
 // that port only after: the first visitor then meets a server that has started and loaded the database.
 const readyPortSetting = process.env.AWS_LWA_READINESS_CHECK_PORT;
@@ -46,7 +49,7 @@ if (readyPortSetting !== undefined && readyPortSetting !== "") {
     appPort: Number.parseInt(process.env.PORT ?? "", 10) || 3000,
     readyPort,
     originSecret: config.originSecret,
-    timeoutMs: 8000,
+    timeoutMs: Math.max(0, INIT_BUDGET_MS - process.uptime() * 1000),
     log: console.log,
   });
 }

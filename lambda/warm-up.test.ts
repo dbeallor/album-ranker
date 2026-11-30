@@ -115,6 +115,13 @@ describe("startWithWarmUp", () => {
     expect(logs.join("\n")).toContain("gave up after 300 ms");
   });
 
+  it("opens the ready port promptly with a time limit of 0", async () => {
+    const { readyPort, result } = await run({ handler: () => {} }, { timeoutMs: 0 });
+    const { elapsed } = await result;
+    expect(elapsed).toBeLessThan(2000);
+    expect(await isOpen(readyPort)).toBe(true);
+  });
+
   it("waits for an app that starts listening late", async () => {
     const appPort = await freePort();
     const { readyPort, result } = await run({ port: appPort });

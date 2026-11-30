@@ -65,7 +65,7 @@ The O(n²) confidence sum runs about 20 times (doubling, then bisection). Keep i
 
 ### 3. The function warms itself before it reports ready (`lambda/server.ts`, `infra/modules/app/main.tf`)
 
-Next listens before its handlers are loaded, and the adapter's TCP check passes as soon as it listens, so the first visitor pays for Next's start and the first S3 load. Change: after the server listens, the wrapper sends itself one `GET /login` through the normal path (S3 HEAD and load included, with the origin secret from the config), then opens a second loopback port. `AWS_LWA_READINESS_CHECK_PORT` points the adapter at that port. The ready port opens whatever the warm-up's outcome, and after 8 s at the latest, so a broken S3 or database still gives today's error page on the real request. Nothing new is reachable from outside and the gate is not bypassed.
+Next listens before its handlers are loaded, and the adapter's TCP check passes as soon as it listens, so the first visitor pays for Next's start and the first S3 load. Change: after the server listens, the wrapper sends itself one `GET /login` through the normal path (S3 HEAD and load included, with the origin secret from the config), then opens a second loopback port. `AWS_LWA_READINESS_CHECK_PORT` points the adapter at that port. The ready port opens whatever the warm-up's outcome, and 7 s after the process started at the latest, so a broken S3 or database still gives today's error page on the real request. Nothing new is reachable from outside and the gate is not bypassed.
 
 This moves work from the first request into init, which AWS says runs with more CPU. How much of the 848 ms disappears is measured after the change, not promised.
 
