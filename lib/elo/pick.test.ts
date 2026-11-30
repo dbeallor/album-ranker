@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { EloResult } from "./elo";
-import { MIN_ESTABLISHED_FOR_PLACEMENT, PLACEMENT_MATCHUPS, pairKey, pickMatchup, placementSlot, type PickAlbum, type PickMatchup } from "./pick";
+import { MIN_ESTABLISHED_FOR_PLACEMENT, PLACEMENT_MATCHUPS, RECENT_MATCHUPS, pairKey, pickMatchup, placementSlot, type PickAlbum, type PickMatchup } from "./pick";
 
 const album = (id: number, rating = 1500): PickAlbum => ({ id, rating });
 const played = (a: number, b: number, result: EloResult = "tie"): PickMatchup => ({ albumAId: a, albumBId: b, result });
@@ -333,3 +333,173 @@ describe("placementSlot", () => {
   });
 });
 
+
+/** The selection as it was before the blocked-partner count: a test-only copy to compare the new one against. */
+function countMatchups(matchups: PickMatchup[]): Map<number, number> {
+  const counts = new Map<number, number>();
+  for (const { albumAId, albumBId } of matchups) {
+    counts.set(albumAId, (counts.get(albumAId) ?? 0) + 1);
+    counts.set(albumBId, (counts.get(albumBId) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/** The established albums other than `excludeId`, rating ascending (id ascending on a tie). */
+function establishedByRating(albums: PickAlbum[], counts: Map<number, number>, excludeId: number): PickAlbum[] {
+  return albums
+    .filter((album) => album.id !== excludeId && (counts.get(album.id) ?? 0) >= PLACEMENT_MATCHUPS)
+    .sort((x, y) => x.rating - y.rating || x.id - y.id);
+}
+
+function oldPickMatchup(input: {
+  albums: PickAlbum[];
+  matchups: PickMatchup[];
+  avoid: Set<string>;
+  random: () => number;
+}): { a: number; b: number } | undefined {
+  const albums = [...input.albums].sort((x, y) => x.id - y.id);
+  const played = new Set(input.matchups.map((m) => pairKey(m.albumAId, m.albumBId)));
+  const counts = countMatchups(input.matchups);
+
+  const opponentsOf = (album: PickAlbum) => albums.filter((other) => other.id !== album.id);
+  const closest = (album: PickAlbum, candidates: PickAlbum[]) =>
+    candidates.reduce((best, other) => {
+      const gap = Math.abs(other.rating - album.rating);
+      const bestGap = Math.abs(best.rating - album.rating);
+      return gap < bestGap || (gap === bestGap && other.id < best.id) ? other : best;
+    });
+  const isUnplayed = (album: PickAlbum, other: PickAlbum) => {
+    const key = pairKey(album.id, other.id);
+    return !played.has(key) && !input.avoid.has(key);
+  };
+  const unplayedOpponents = (album: PickAlbum) => opponentsOf(album).filter((other) => isUnplayed(album, other));
+
+  const chooseFirst = (pool: PickAlbum[]) => {
+    const fewest = Math.min(...pool.map((album) => counts.get(album.id) ?? 0));
+    const ties = pool.filter((album) => (counts.get(album.id) ?? 0) === fewest);
+    return ties[Math.min(Math.floor(input.random() * ties.length), ties.length - 1)];
+  };
+
+  /** Established albums in the latest `RECENT_MATCHUPS` matchups that involve a new album. */
+  const recentEstablished = (): Set<number> => {
+    const isNewAlbum = (id: number) => (counts.get(id) ?? 0) < PLACEMENT_MATCHUPS;
+    const recent = new Set<number>();
+    let seen = 0;
+    for (let i = input.matchups.length - 1; i >= 0 && seen < RECENT_MATCHUPS; i--) {
+      const { albumAId, albumBId } = input.matchups[i];
+      if (!isNewAlbum(albumAId) && !isNewAlbum(albumBId)) continue;
+      seen++;
+      for (const id of [albumAId, albumBId]) if (!isNewAlbum(id)) recent.add(id);
+    }
+    return recent;
+  };
+
+  /** The established opponent to try next: the middle of the slots still possible, else the nearest valid one. */
+  const placementOpponent = (first: PickAlbum): PickAlbum | undefined => {
+    const established = establishedByRating(albums, counts, first.id);
+    if (established.length < MIN_ESTABLISHED_FOR_PLACEMENT) return undefined;
+    if (!established.some((other) => isUnplayed(first, other))) return undefined;
+    const { lo, hi } = placementSlot({ albumId: first.id, albums, matchups: input.matchups });
+    const mid = Math.floor((lo + hi - 1) / 2);
+    // With one slot left nothing is strictly inside it, so test the two albums beside it.
+    const inside = lo < hi ? range(lo, hi - 1) : [lo - 1, lo].filter((i) => i >= 0 && i < established.length);
+    const byDistance = (indexes: number[]) => indexes.sort((x, y) => Math.abs(x - mid) - Math.abs(y - mid) || x - y);
+    const outside = established.map((_, i) => i).filter((i) => !inside.includes(i));
+    const recent = recentEstablished();
+    const split = (indexes: number[]) => {
+      const sorted = byDistance(indexes);
+      return [...sorted.filter((i) => !recent.has(established[i].id)), ...sorted.filter((i) => recent.has(established[i].id))];
+    };
+    const candidates = [...split(inside), ...split(outside)];
+    const index = candidates.find((i) => isUnplayed(first, established[i]));
+    return index === undefined ? undefined : established[index];
+  };
+
+  const withUnplayed = albums.filter((album) => unplayedOpponents(album).length > 0);
+  if (withUnplayed.length > 0) {
+    const first = chooseFirst(withUnplayed);
+    const isNew = (counts.get(first.id) ?? 0) < PLACEMENT_MATCHUPS;
+    const placed = isNew ? placementOpponent(first) : undefined;
+    return { a: first.id, b: (placed ?? closest(first, unplayedOpponents(first))).id };
+  }
+
+  const withOpponents = albums.filter((album) => opponentsOf(album).length > 0);
+  if (withOpponents.length === 0) return undefined;
+  const first = chooseFirst(withOpponents);
+  return { a: first.id, b: closest(first, opponentsOf(first)).id };
+}
+
+/** The integers from `from` to `to`, inclusive. */
+function range(from: number, to: number): number[] {
+  return Array.from({ length: to - from + 1 }, (_, i) => from + i);
+}
+
+type Scenario = {
+  name: string;
+  /** Library size range. */
+  size: [number, number];
+  /** Share of all pairs that are played, 0 to 1. */
+  playedShare: number;
+  /** Share of all pairs that are avoided, 0 to 1. */
+  avoidShare: number;
+  /** Add keys and matchups the pool can't match: non-canonical, malformed, and ids outside the pool. */
+  noise: boolean;
+};
+
+/** A seeded library: albums with gaps in their ids, tied ratings, matchups, an avoid set and, with `noise`, junk the old code never matched. */
+function randomLibrary(scenario: Scenario, seed: number) {
+  const rand = seeded(seed);
+  const between = (lo: number, hi: number) => lo + Math.floor(rand() * (hi - lo + 1));
+  const size = between(...scenario.size);
+  const ids: number[] = [];
+  for (let id = 1; ids.length < size; id += between(1, 3)) ids.push(id);
+  const albums = ids.map((id) => album(id, 1400 + between(0, 12) * 25));
+  const matchups: PickMatchup[] = [];
+  const avoid = new Set<string>();
+  for (let i = 0; i < ids.length; i++) {
+    for (let j = i + 1; j < ids.length; j++) {
+      const roll = rand();
+      if (roll < scenario.playedShare) {
+        const flip = rand() < 0.5;
+        matchups.push(played(flip ? ids[j] : ids[i], flip ? ids[i] : ids[j], (["a", "b", "tie"] as const)[between(0, 2)]));
+      } else if (roll < scenario.playedShare + scenario.avoidShare) {
+        avoid.add(pairKey(ids[i], ids[j]));
+      }
+    }
+  }
+  if (scenario.noise) {
+    const outside = ids[ids.length - 1] + 50;
+    const [x, y] = [ids[0], ids[ids.length - 1]];
+    for (const key of [`${y}-${x}`, `0${x}-${y}`, `${x}-${x}`, `${x}`, "", "a-b", `${x}-${y}-${x}`, ` ${x}-${y}`, `${x}-${outside}`, `${outside}-${outside + 1}`]) avoid.add(key);
+    matchups.push(played(outside, x), played(y, outside + 1), played(x, x));
+  }
+  return { albums, matchups, avoid, random: rand };
+}
+
+describe("pickMatchup against the selection it replaced", () => {
+  const scenarios: Scenario[] = [
+    { name: "nothing played", size: [2, 40], playedShare: 0, avoidShare: 0, noise: false },
+    { name: "a sparse library", size: [2, 40], playedShare: 0.1, avoidShare: 0.05, noise: false },
+    { name: "a half-played library", size: [2, 30], playedShare: 0.5, avoidShare: 0.1, noise: false },
+    { name: "a nearly full library", size: [2, 25], playedShare: 0.92, avoidShare: 0.04, noise: false },
+    { name: "every pair played or avoided", size: [2, 25], playedShare: 0.7, avoidShare: 0.3, noise: false },
+    { name: "keys and matchups the pool cannot match", size: [2, 30], playedShare: 0.3, avoidShare: 0.1, noise: true },
+    { name: "a nearly full library with unmatched keys", size: [2, 25], playedShare: 0.9, avoidShare: 0.05, noise: true },
+  ];
+
+  it.each(scenarios)("picks the same pair with the same random calls: $name", (scenario) => {
+    for (let seed = 1; seed <= 150; seed++) {
+      const library = randomLibrary(scenario, seed);
+      const counting = () => {
+        const random = seeded(seed * 7919);
+        const draws: number[] = [];
+        return { draws, random: () => draws[draws.push(random()) - 1] };
+      };
+      const before = counting();
+      const after = counting();
+      const expected = oldPickMatchup({ ...library, random: before.random });
+      expect(pickMatchup({ ...library, random: after.random }), `seed ${seed}`).toEqual(expected);
+      expect(after.draws.length, `seed ${seed} random calls`).toBe(before.draws.length);
+    }
+  });
+});

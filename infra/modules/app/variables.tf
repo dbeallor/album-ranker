@@ -62,9 +62,9 @@ variable "web_adapter_layer_version" {
 }
 
 variable "memory_size" {
-  description = "Function memory in MB."
+  description = "Function memory in MB. 1769 is the size at which Lambda gives the function one full vCPU; below it the CPU share shrinks with the memory, and Next.js and the Elo work run slower."
   type        = number
-  default     = 1024
+  default     = 1769
 }
 
 variable "timeout" {

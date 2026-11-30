@@ -23,7 +23,6 @@ export type RankingProgress = {
 const Q = Math.log(10) / 400;
 const Q2 = Q * Q;
 const PRIOR_PRECISION = 1 / PRIOR_SPREAD ** 2;
-const MAX_DOUBLINGS = 60;
 
 /** The mean over all pairs of the chance the pair's current order matches the true order. */
 function meanPairChance(precision: Float64Array, extraPerAlbum: number): number {
@@ -42,6 +41,57 @@ function meanPairChance(precision: Float64Array, extraPerAlbum: number): number 
     }
   }
   return sum / ((n * (n - 1)) / 2);
+}
+
+const MAX_BRACKET_STEPS = 60;
+/** The most the search for the first extra that reaches the target grows by in one step. */
+const MAX_GROWTH = 8;
+
+/**
+ * The smallest whole `extra` with `confidenceAt(extra) >= TARGET_CONFIDENCE`, given `start = confidenceAt(0)` below the
+ * target. `confidenceAt` never decreases, so the answer is exact; interpolation only chooses where to look, to cut the
+ * number of O(n²) evaluations from about 29 to about 10. `confidenceAt(low) < target <= confidenceAt(high)` holds
+ * throughout, until the `MAX_BRACKET_STEPS` cap ends the first loop early; finite inputs never reach that cap.
+ */
+function smallestExtraReaching(confidenceAt: (extra: number) => number, start: number, albumCount: number): number {
+  // Look for a `high` that reaches the target: each step follows the line through the last two points, which falls
+  // short on this concave curve, so it also grows by at least one and at most `MAX_GROWTH` times.
+  let low = 0;
+  let lowGap = start - TARGET_CONFIDENCE;
+  let high = 0;
+  let highGap = 0;
+  let previous = { extra: 0, confidence: start };
+  let extra = albumCount;
+  for (let step = 0; step < MAX_BRACKET_STEPS; step++) {
+    const confidence = confidenceAt(extra);
+    high = extra;
+    highGap = confidence - TARGET_CONFIDENCE;
+    if (highGap >= 0) break;
+    low = extra;
+    lowGap = highGap;
+    const slope = (confidence - previous.confidence) / (extra - previous.extra);
+    const line = extra + (TARGET_CONFIDENCE - confidence) / slope;
+    previous = { extra, confidence };
+    extra = Math.max(extra + 1, Math.ceil(Math.min(Number.isFinite(line) ? line : Infinity, extra * MAX_GROWTH)));
+  }
+
+  // The answer is in (low, high]. Interpolate between the ends; when that fails to halve the bracket, bisect once.
+  let bisect = false;
+  while (high - low > 1) {
+    const width = high - low;
+    const guess = bisect ? Math.floor((low + high) / 2) : Math.round(low + (width * lowGap) / (lowGap - highGap));
+    const middle = Math.min(high - 1, Math.max(low + 1, guess));
+    const gap = confidenceAt(middle) - TARGET_CONFIDENCE;
+    if (gap >= 0) {
+      high = middle;
+      highGap = gap;
+    } else {
+      low = middle;
+      lowGap = gap;
+    }
+    bisect = !bisect && (high - low) * 2 > width;
+  }
+  return high;
 }
 
 /**
@@ -81,22 +131,7 @@ export function computeProgress(
   const confidenceAt = (extra: number) => meanPairChance(precision, ((2 * extra) / albumCount) * (Q2 / 4));
 
   const confidence = confidenceAt(0);
-  let remaining = 0;
-  if (confidence < TARGET_CONFIDENCE) {
-    let low = 0;
-    let high = 1;
-    for (let step = 0; step < MAX_DOUBLINGS && confidenceAt(high) < TARGET_CONFIDENCE; step++) {
-      low = high;
-      high *= 2;
-    }
-    // `low` falls short of the target and `high` reaches it, so the answer is in (low, high].
-    while (high - low > 1) {
-      const middle = Math.floor((low + high) / 2);
-      if (confidenceAt(middle) >= TARGET_CONFIDENCE) high = middle;
-      else low = middle;
-    }
-    remaining = high;
-  }
+  const remaining = confidence < TARGET_CONFIDENCE ? smallestExtraReaching(confidenceAt, confidence, albumCount) : 0;
 
   const goal = played + remaining;
   return {

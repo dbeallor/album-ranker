@@ -70,6 +70,7 @@ Open the `url` (<https://staging.album-ranker.com>) and log in with the `passwor
 The `*.cloudfront.net` address (`output cloudfront_url`) still works and shows the same login page, behind the same password. It is just the unfriendly name for the same copy, with its own cookie.
 
 - **If the first apply fails on concurrency:** a new AWS account can have a Lambda quota too low to reserve any. Set `reserved_concurrency = -1` in `terraform.tfvars` and apply again. The function can then run more than one copy, and the conditional write (`If-Match`) on the database file is the only thing that stops two copies saving over each other: the loser's request fails and nothing is overwritten.
+- **Memory and the ready port:** the function has 1769 MB (`memory_size`), the size at which Lambda gives it one full vCPU. On start it sends itself one `GET /login` through the normal path, so Next.js has started and the database is loaded, and only then opens port 8081 (`AWS_LWA_READINESS_CHECK_PORT`), which the Lambda Web Adapter waits for. The first visitor after a cold start meets a warm server; the start-up time shows as init time in the logs. If the warm-up fails or has not finished 7 seconds after the process started (Lambda ends init at 10), the port opens anyway and the visitor sees the normal error page.
 - **Each apply replaces the build files** in the assets bucket and removes the old ones. A page left open across a deploy may need a reload.
 
 ### Set up the CI deploy (once)

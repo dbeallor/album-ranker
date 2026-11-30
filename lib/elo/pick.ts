@@ -17,6 +17,30 @@ export function pairKey(idA: number, idB: number): string {
   return idA < idB ? `${idA}-${idB}` : `${idB}-${idA}`;
 }
 
+const PAIR_KEY = /^(-?\d+)-(-?\d+)$/;
+
+/**
+ * For each album in the pool, how many distinct other albums it is blocked with, by a played pair or an avoided one.
+ * Only a key `pairKey` could have produced counts (`a-b` with a < b, written the canonical way), and only with both
+ * albums in the pool; anything else never matched a real pair.
+ */
+function blockedPartnerCounts(pool: PickAlbum[], played: Set<string>, avoid: Set<string>): Map<number, number> {
+  const ids = new Set(pool.map((album) => album.id));
+  const blocked = new Map<number, number>();
+  const block = (key: string) => {
+    const match = PAIR_KEY.exec(key);
+    if (match === null) return;
+    const a = Number(match[1]);
+    const b = Number(match[2]);
+    if (!(a < b) || key !== `${a}-${b}` || !ids.has(a) || !ids.has(b)) return;
+    blocked.set(a, (blocked.get(a) ?? 0) + 1);
+    blocked.set(b, (blocked.get(b) ?? 0) + 1);
+  };
+  for (const key of played) block(key);
+  for (const key of avoid) if (!played.has(key)) block(key);
+  return blocked;
+}
+
 function countMatchups(matchups: PickMatchup[]): Map<number, number> {
   const counts = new Map<number, number>();
   for (const { albumAId, albumBId } of matchups) {
@@ -79,7 +103,7 @@ export function placementSlot(input: {
  * (a recent one inside the window still beats any outside it);
  * otherwise, or when no established album is left to try, its opponent is the closest-rated unplayed, unavoided one
  * (lower id on a tie). When no unplayed pair exists, falls back to the closest-rated opponent, played or not.
- * `matchups` are the ones the replay used. Returns undefined when there are fewer than two albums.
+ * Ids in `albums` must be unique. `matchups` are the ones the replay used. Returns undefined when there are fewer than two albums.
  */
 export function pickMatchup(input: {
   albums: PickAlbum[];
@@ -145,7 +169,10 @@ export function pickMatchup(input: {
     return index === undefined ? undefined : established[index];
   };
 
-  const withUnplayed = albums.filter((album) => unplayedOpponents(album).length > 0);
+  // An album has an unplayed opponent when fewer than `albums.length - 1` pairs of it are blocked. Counting the blocked
+  // pairs once beats building a pair key for every pair of albums.
+  const blocked = blockedPartnerCounts(albums, played, input.avoid);
+  const withUnplayed = albums.filter((album) => (blocked.get(album.id) ?? 0) < albums.length - 1);
   if (withUnplayed.length > 0) {
     const first = chooseFirst(withUnplayed);
     const isNew = (counts.get(first.id) ?? 0) < PLACEMENT_MATCHUPS;
@@ -153,7 +180,7 @@ export function pickMatchup(input: {
     return { a: first.id, b: (placed ?? closest(first, unplayedOpponents(first))).id };
   }
 
-  const withOpponents = albums.filter((album) => opponentsOf(album).length > 0);
+  const withOpponents = albums.length > 1 ? albums : [];
   if (withOpponents.length === 0) return undefined;
   const first = chooseFirst(withOpponents);
   return { a: first.id, b: closest(first, opponentsOf(first)).id };
